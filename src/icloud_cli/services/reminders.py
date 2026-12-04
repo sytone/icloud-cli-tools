@@ -89,9 +89,7 @@ class RemindersService:
                             continue
 
                         list_title = list_map.get(reminder.list_id, reminder.list_id)
-                        data_map[reminder_id] = self._reminder_to_entry(
-                            reminder, list_title
-                        )
+                        data_map[reminder_id] = self._reminder_to_entry(reminder, list_title)
                 except Exception:
                     # An expired or account-mismatched cursor requires a fresh
                     # snapshot. next_cursor was captured before this read, so
@@ -99,6 +97,7 @@ class RemindersService:
                     data_map = self._full_reminder_snapshot(rlists, list_map)
         except Exception as e:
             from icloud_cli.output import error
+
             error(f"Failed to fetch reminders: {e}")
             return []
 
@@ -149,9 +148,7 @@ class RemindersService:
             "cursor": cursor,
             "entries": entries,
         }
-        temp_file = self._state_file.with_name(
-            f".{self._state_file.name}.{uuid.uuid4().hex}.tmp"
-        )
+        temp_file = self._state_file.with_name(f".{self._state_file.name}.{uuid.uuid4().hex}.tmp")
         try:
             private_file(self._state_file)
             with private_open(temp_file) as f:
@@ -181,6 +178,7 @@ class RemindersService:
             lists = list(self._reminders_service.lists())
         except Exception as e:
             from icloud_cli.output import error
+
             error(f"Failed to fetch reminder lists: {e}")
             return []
 
@@ -198,6 +196,7 @@ class RemindersService:
         """Create a new iCloud Reminders list and return its record ID."""
         if not name.strip():
             from icloud_cli.output import error
+
             error("List name cannot be empty.")
             return None
 
@@ -219,17 +218,19 @@ class RemindersService:
                 "SortingStyle": {"type": "STRING", "value": "manual"},
                 "ResolutionTokenMap": {
                     "type": "STRING",
-                    "value": helpers.generate_resolution_token_map([
-                        "name",
-                        "color",
-                        "deleted",
-                        "imported",
-                        "isGroup",
-                        "isLinkedToAccount",
-                        "reminderIDsMergeableOrdering",
-                        "sortingStyle",
-                        "minimumSupportedVersion",
-                    ]),
+                    "value": helpers.generate_resolution_token_map(
+                        [
+                            "name",
+                            "color",
+                            "deleted",
+                            "imported",
+                            "isGroup",
+                            "isLinkedToAccount",
+                            "reminderIDsMergeableOrdering",
+                            "sortingStyle",
+                            "minimumSupportedVersion",
+                        ]
+                    ),
                 },
             }
             self._modify_reminders_record(
@@ -242,6 +243,7 @@ class RemindersService:
             return list_id
         except Exception as e:
             from icloud_cli.output import error
+
             error(f"Failed to create reminder list: {e}")
             return None
 
@@ -249,6 +251,7 @@ class RemindersService:
         """Create a section inside an existing iCloud Reminders list."""
         if not section_name.strip():
             from icloud_cli.output import error
+
             error("Section name cannot be empty.")
             return None
 
@@ -256,6 +259,7 @@ class RemindersService:
             target_list_id = self._find_list_id(list_name)
             if target_list_id is None:
                 from icloud_cli.output import error
+
                 error(f"List '{list_name}' not found.")
                 return None
 
@@ -277,14 +281,16 @@ class RemindersService:
                 },
                 "ResolutionTokenMap": {
                     "type": "STRING",
-                    "value": helpers.generate_resolution_token_map([
-                        "displayName",
-                        "creationDate",
-                        "deleted",
-                        "imported",
-                        "list",
-                        "minimumSupportedVersion",
-                    ]),
+                    "value": helpers.generate_resolution_token_map(
+                        [
+                            "displayName",
+                            "creationDate",
+                            "deleted",
+                            "imported",
+                            "list",
+                            "minimumSupportedVersion",
+                        ]
+                    ),
                 },
             }
             self._modify_reminders_record(
@@ -298,6 +304,7 @@ class RemindersService:
             return section_id
         except Exception as e:
             from icloud_cli.output import error
+
             error(f"Failed to create reminder section: {e}")
             return None
 
@@ -320,30 +327,24 @@ class RemindersService:
             True if reminder was created successfully.
         """
         try:
-            # Find the target collection (list)
-            target_list_id: str | None = None
-            if list_name:
-                for rlist in self._reminders_service.lists():
-                    if rlist.title.lower() == list_name.lower():
-                        target_list_id = rlist.id
-                        break
-
+            selected = list_name if list_name is not None else self.config.default_reminder_list
+            if list_name is not None or selected:
+                target_list_id = self._find_list_id(selected)
                 if target_list_id is None:
-                    from icloud_cli.output import warning
-                    warning(f"List '{list_name}' not found, using default list.")
-                    for rlist in self._reminders_service.lists():
-                        target_list_id = rlist.id
-                        break
+                    raise ValueError(f"List '{selected}' not found.")
             else:
-                # Use the first available list as default
-                for rlist in self._reminders_service.lists():
-                    target_list_id = rlist.id
-                    break
-
+                target_list_id = next(
+                    (
+                        lst.id
+                        for lst in self._reminders_service.lists()
+                        if getattr(lst, "deleted", False) is not True
+                    ),
+                    None,
+                )
             if target_list_id is None:
-                from icloud_cli.output import error
-                error("No reminder lists found.")
-                return False
+                raise ValueError("No reminder lists found.")
+            if not title.strip():
+                raise ValueError("Title cannot be empty.")
 
             # Parse due date. When the user gives a bare date with no time
             # (e.g. "2025-06-15"), create an all-day reminder so it shows the
@@ -355,6 +356,7 @@ class RemindersService:
                     due, all_day = _parse_due_date(due_date)
                 except (ValueError, TypeError, OverflowError):
                     from icloud_cli.output import error
+
                     error("Invalid date format. Use YYYY-MM-DD or YYYY-MM-DD HH:MM.")
                     return False
 
@@ -370,6 +372,7 @@ class RemindersService:
 
         except Exception as e:
             from icloud_cli.output import error
+
             error(f"Failed to create reminder: {e}")
             return False
 
@@ -395,10 +398,96 @@ class RemindersService:
         }
 
     def _find_list_id(self, list_name: str) -> str | None:
-        for rlist in self._reminders_service.lists():
-            if rlist.title.lower() == list_name.lower() or rlist.id == list_name:
-                return rlist.id
-        return None
+        lists = [
+            lst
+            for lst in self._reminders_service.lists()
+            if getattr(lst, "deleted", False) is not True
+        ]
+        exact = [lst for lst in lists if lst.id == list_name]
+        matches = exact or [lst for lst in lists if lst.title.casefold() == list_name.casefold()]
+        if len(matches) > 1:
+            raise ValueError(f"List '{list_name}' is ambiguous; use its ID.")
+        return matches[0].id if matches else None
+
+    def get_reminder(self, reminder_id: str) -> dict[str, Any] | None:
+        """Read a fresh reminder by ID, without relying on the sync cache."""
+        try:
+            reminder = self._reminders_service.get(reminder_id)
+            if reminder.deleted:
+                raise ValueError("Reminder is deleted.")
+            names = {lst.id: lst.title for lst in self._reminders_service.lists()}
+            return self._reminder_to_entry(reminder, names.get(reminder.list_id, reminder.list_id))
+        except Exception as exc:
+            from icloud_cli.output import error
+
+            error(f"Failed to fetch reminder: {exc}")
+            return None
+
+    def update_reminder(
+        self,
+        reminder_id: str,
+        *,
+        title: str | None = None,
+        description: str | None = None,
+        due_date: str | None = None,
+        clear_due: bool = False,
+        priority: int | None = None,
+        flagged: bool | None = None,
+        completed: bool | None = None,
+    ) -> bool:
+        """Mutate the fetched typed model, retaining IDs, metadata and change tag.
+
+        List moves are deliberately not exposed: pyicloud.update does not write List.
+        """
+        try:
+            if due_date is not None and clear_due:
+                raise ValueError("Cannot supply both due date and clear_due.")
+            if (
+                all(v is None for v in (title, description, due_date, priority, flagged, completed))
+                and not clear_due
+            ):
+                raise ValueError("No changes supplied.")
+            if title is not None and not title.strip():
+                raise ValueError("Title cannot be empty.")
+            if priority is not None and priority not in (0, 1, 5, 9):
+                raise ValueError("Priority must be 0, 1, 5 or 9.")
+            due = _parse_due_date(due_date) if due_date is not None else None
+            reminder = self._reminders_service.get(reminder_id)
+            if reminder.deleted:
+                raise ValueError("Reminder is deleted.")
+            for name, value in (
+                ("title", title),
+                ("desc", description),
+                ("priority", priority),
+                ("flagged", flagged),
+            ):
+                if value is not None:
+                    setattr(reminder, name, value)
+            if due is not None:
+                reminder.due_date, reminder.all_day = due
+                # This parser produces naive UTC values (the backend's convention).
+                reminder.time_zone = None if reminder.all_day else "UTC"
+            elif clear_due:
+                reminder.due_date = None
+                reminder.all_day = False
+                reminder.time_zone = None
+            if completed is not None:
+                if completed and not reminder.completed:
+                    reminder.completed_date = datetime.now().astimezone()
+                elif not completed:
+                    reminder.completed_date = None
+                reminder.completed = completed
+            self._reminders_service.update(reminder)
+            return True
+        except Exception as exc:
+            from icloud_cli.output import error
+
+            error(f"Failed to update reminder: {exc}")
+            return False
+
+    def uncomplete_reminder(self, reminder_id: str) -> bool:
+        """Reopen a reminder and clear its completion timestamp."""
+        return self.update_reminder(reminder_id, completed=False)
 
     def _modify_reminders_record(
         self,
@@ -441,16 +530,7 @@ class RemindersService:
         Returns:
             True if reminder was marked as completed.
         """
-        try:
-            reminder = self._reminders_service.get(reminder_id)
-            reminder.completed = True
-            reminder.completed_date = datetime.now()
-            self._reminders_service.update(reminder)
-            return True
-        except Exception as e:
-            from icloud_cli.output import error
-            error(f"Failed to complete reminder: {e}")
-            return False
+        return self.update_reminder(reminder_id, completed=True)
 
     def delete_reminder(self, reminder_id: str) -> bool:
         """Delete a reminder.
@@ -467,6 +547,7 @@ class RemindersService:
             return True
         except Exception as e:
             from icloud_cli.output import error
+
             error(f"Failed to delete reminder: {e}")
             return False
 

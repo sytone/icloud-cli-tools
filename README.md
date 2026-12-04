@@ -9,8 +9,8 @@
 
 ## Features
 
-- 📅 **Calendar** — List, create, and delete events with natural date parsing
-- ✅ **Reminders** — Manage reminders across lists, mark complete, set priorities
+- 📅 **Calendar** — List, read, create, edit, and delete events (simple-event edits)
+- ✅ **Reminders** — List, read, create, edit, complete/reopen, and delete reminders
 - 📝 **Notes** — Read, create, and search your iCloud Notes
 - 📍 **Find My** — Locate devices, play sounds, activate Lost Mode
 - 🔄 **Background Sync** — Daemon with systemd integration for periodic caching
@@ -74,10 +74,37 @@ icloud-cli status         # Check auth status
 ```bash
 icloud-cli calendar list                    # Events for next 7 days
 icloud-cli calendar list --from today --to tomorrow
-icloud-cli calendar show <event-id>
+icloud-cli calendar show <event-id> --calendar "Personal"
 icloud-cli calendar add -t "Meeting" -s "2025-06-15 10:00" -e "2025-06-15 11:00"
-icloud-cli calendar delete <event-id>
+icloud-cli calendar update <event-id> --experimental --calendar "Personal" --title "Revised meeting"
+icloud-cli calendar edit <event-id> --experimental --start "2025-06-15 10:30" --end "2025-06-15 11:30"
+icloud-cli calendar update <event-id> --experimental --notes "Agenda" --location "" --url "https://example.com"
+icloud-cli calendar delete <event-id> --calendar "Personal"
 ```
+
+Calendar edits support title, start/end, location, notes, URL, and
+`--all-day`/`--timed`. Omitted fields are preserved; an empty string clears
+location/notes/URL. Dates are wall-clock times in the event's existing timezone;
+UTC offsets in create/edit inputs are rejected rather than silently discarded.
+End must be after start. For all-day events use midnight boundaries with an
+exclusive next-day end; toggling all-day does not adjust the dates for you.
+
+`update` and `edit` are aliases. `--calendar` on show/edit/delete identifies the
+**existing** calendar (name or ID), not a destination for a move. Without it,
+event-ID discovery searches only the previous/next 365 days. Supply a calendar
+to access older/future events directly. Edits require matching IDs and an etag,
+preserve fetched detail fields, and use pyicloud's existing event POST route
+with the original GUID/etag and a refreshed calendar ctag. There is no public
+Calendar update method in the inspected pyicloud; this adapter is **offline
+payload-tested, not verified against Apple**. The CLI requires explicit
+`--experimental` opt-in for every Calendar update; test only on disposable events.
+Server-side edit acceptance and concurrency behavior remain private-protocol
+uncertainties: retaining an etag in the body does not prove atomic conflict rejection.
+
+For safety, editing read-only events, recurrence masters/exceptions, or events
+with alarms, invitees, or attachments is refused. Recurrence, attendees,
+attachments, alarm editing, calendar moves and timezone changes are not exposed.
+Calendar creation now sends notes instead of silently dropping them.
 
 ### Reminders
 
@@ -86,9 +113,39 @@ icloud-cli reminders list                   # All active reminders
 icloud-cli reminders list --list "Shopping" --completed
 icloud-cli reminders add -t "Buy milk" -d "2025-06-15" -l "Shopping"   # bare date -> all-day reminder
 icloud-cli reminders add -t "Standup" -d "2025-06-15 09:30"            # date + time -> timed reminder
+icloud-cli reminders show <reminder-id>       # Fresh read, including completed items
+icloud-cli reminders update <reminder-id> --title "Buy oat milk" --priority 1 --flagged
+icloud-cli reminders edit <reminder-id> --due "2025-06-16" --description ""
+icloud-cli reminders update <reminder-id> --clear-due --unflagged
 icloud-cli reminders complete <reminder-id>
+icloud-cli reminders uncomplete <reminder-id> # Clear completion and its timestamp
 icloud-cli reminders delete <reminder-id>
 ```
+
+Reminder `update`/`edit` supports title, description, due date, priority
+(`0` none, `1` high, `5` medium, `9` low), `--flagged`/`--unflagged`, and
+`--completed`/`--incomplete`. Omitted fields stay unchanged; `--description ""`
+clears notes. `--clear-due` removes the due date and is mutually exclusive with
+`--due`. Bare dates are all-day, anchored at noon; timed inputs without an offset
+are treated as **UTC** by pyicloud, not local time. Replacing a due date resets
+its stored timezone to UTC (or removes it for an all-day date); unrelated edits
+preserve the existing timezone. Explicit offsets represent an instant, stored
+with UTC as the timezone. Updates fetch the current typed reminder and preserve
+its ID, list ID, change tag and related-object IDs. The backend preserves
+unchanged text documents and refuses unreadable text rather than overwriting it.
+List moves and editing recurrence/attachments/alarms are not exposed. Linked
+records are left untouched; completing a recurring reminder is not claimed to
+implement the Apple app's next-occurrence behavior. Reminder deletion uses the
+backend's soft-delete operation.
+
+For both services, explicit or configured default list/calendar names must
+resolve uniquely (case-insensitive); IDs can disambiguate duplicates. Missing
+or ambiguous targets fail instead of writing to another collection. Creation
+uses the configured default, or the first available collection only when no
+default/explicit target is set. Updates never implicitly move items.
+These paths are covered by mocked tests only; no Apple login/live writes were
+used to validate them. Review and test against your own account before relying
+on private-API mutations, particularly after upgrading pyicloud.
 
 ### Notes
 
@@ -133,9 +190,9 @@ systemctl --user start icloud-cli-sync
 ### Output Formats
 
 ```bash
-icloud-cli calendar list -f table   # Rich formatted table (default)
-icloud-cli calendar list -f json    # Machine-readable JSON
-icloud-cli calendar list -f plain   # Tab-separated for scripting
+icloud-cli -f table calendar list   # Rich formatted table (default)
+icloud-cli -f json calendar list    # Machine-readable JSON
+icloud-cli -f plain calendar list   # Tab-separated for scripting
 ```
 
 ## Configuration

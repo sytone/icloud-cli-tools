@@ -123,13 +123,15 @@ def calendar_list(ctx: AppContext, from_date: str | None, to_date: str | None):
 
 @calendar.command("show")
 @click.argument("event_id")
+@click.option("--calendar", "calendar_name",
+              help="Calendar name or ID (avoids date-limited discovery).")
 @pass_context
-def calendar_show(ctx: AppContext, event_id: str):
+def calendar_show(ctx: AppContext, event_id: str, calendar_name: str | None):
     """Show details of a specific event."""
     from icloud_cli.services.calendar import CalendarService
 
     service = CalendarService(ctx.auth.api, ctx.config)
-    event = service.get_event(event_id)
+    event = service.get_event(event_id, calendar_name=calendar_name)
     if event:
         render_detail(event, format=ctx.format, title="Event Details")
     else:
@@ -171,15 +173,54 @@ def calendar_add(
         error("Failed to create event.")
 
 
+@calendar.command("update")
+@click.argument("event_id")
+@click.option("--title", "-t", default=None)
+@click.option("--start", "-s", default=None, help="New wall-clock start, without UTC offset.")
+@click.option("--end", "-e", default=None, help="New wall-clock end, without UTC offset.")
+@click.option("--calendar", "-c", "calendar_name", default=None,
+              help="Existing calendar name or ID; not a move operation.")
+@click.option("--location", "-l", default=None, help="Use an empty string to clear.")
+@click.option("--notes", "-n", default=None, help="Use an empty string to clear.")
+@click.option("--url", default=None, help="Use an empty string to clear.")
+@click.option("--all-day/--timed", default=None, help="Change all-day status.")
+@click.option("--experimental", is_flag=True,
+              help="Opt in to the offline-tested, Apple-unverified Calendar update route.")
+@pass_context
+def calendar_update(
+    ctx: AppContext, event_id: str, title: str | None, start: str | None,
+    end: str | None, calendar_name: str | None, location: str | None,
+    notes: str | None, url: str | None, all_day: bool | None, experimental: bool,
+):
+    """Edit a simple event; omitted fields stay unchanged (experimental)."""
+    if not experimental:
+        raise click.UsageError(
+            "Calendar updates are not live-verified. Use --experimental only on test events."
+        )
+    from icloud_cli.services.calendar import CalendarService
+
+    service = CalendarService(ctx.auth.api, ctx.config)
+    if not service.update_event(
+        event_id, title=title, start=start, end=end, calendar_name=calendar_name,
+        location=location, description=notes, url=url, all_day=all_day,
+    ):
+        raise click.ClickException("Failed to update event.")
+    success(f"Event '{event_id}' updated.")
+
+
+calendar.add_command(calendar_update, "edit")
+
+
 @calendar.command("delete")
 @click.argument("event_id")
+@click.option("--calendar", "calendar_name", help="Calendar name or ID.")
 @pass_context
-def calendar_delete(ctx: AppContext, event_id: str):
+def calendar_delete(ctx: AppContext, event_id: str, calendar_name: str | None):
     """Delete a calendar event."""
     from icloud_cli.services.calendar import CalendarService
 
     service = CalendarService(ctx.auth.api, ctx.config)
-    if service.delete_event(event_id):
+    if service.delete_event(event_id, calendar_name=calendar_name):
         success(f"Event '{event_id}' deleted.")
     else:
         error(f"Failed to delete event '{event_id}'.")
@@ -205,6 +246,67 @@ def reminders_list(ctx: AppContext, list_name: str | None, completed: bool):
     items = service.list_reminders(list_name=list_name, show_completed=completed)
     render(items, format=ctx.format, title="Reminders",
            columns=["title", "list", "due_date", "priority", "completed"])
+
+
+@reminders.command("show")
+@click.argument("reminder_id")
+@pass_context
+def reminders_show(ctx: AppContext, reminder_id: str):
+    """Fetch one reminder by ID (including completed reminders)."""
+    from icloud_cli.services.reminders import RemindersService
+
+    service = RemindersService(ctx.auth.api, ctx.config)
+    item = service.get_reminder(reminder_id)
+    if item is None:
+        raise click.ClickException("Reminder unavailable.")
+    render_detail(item, format=ctx.format, title="Reminder")
+
+
+@reminders.command("update")
+@click.argument("reminder_id")
+@click.option("--title", "-t", default=None)
+@click.option("--description", default=None, help="Use an empty string to clear.")
+@click.option("--due", "-d", default=None, help="Date or datetime (naive times are UTC).")
+@click.option("--clear-due", is_flag=True, help="Remove the due date.")
+@click.option("--priority", type=click.Choice(["0", "1", "5", "9"]), default=None,
+              help="0 none, 1 high, 5 medium, 9 low.")
+@click.option("--flagged/--unflagged", default=None)
+@click.option("--completed/--incomplete", default=None)
+@pass_context
+def reminders_update(
+    ctx: AppContext, reminder_id: str, title: str | None, description: str | None,
+    due: str | None, clear_due: bool, priority: str | None,
+    flagged: bool | None, completed: bool | None,
+):
+    """Edit reminder fields; omitted fields stay unchanged."""
+    if due is not None and clear_due:
+        raise click.UsageError("--due and --clear-due are mutually exclusive.")
+    from icloud_cli.services.reminders import RemindersService
+
+    service = RemindersService(ctx.auth.api, ctx.config)
+    if not service.update_reminder(
+        reminder_id, title=title, description=description, due_date=due,
+        clear_due=clear_due, priority=int(priority) if priority is not None else None,
+        flagged=flagged, completed=completed,
+    ):
+        raise click.ClickException("Failed to update reminder.")
+    success(f"Reminder '{reminder_id}' updated.")
+
+
+reminders.add_command(reminders_update, "edit")
+
+
+@reminders.command("uncomplete")
+@click.argument("reminder_id")
+@pass_context
+def reminders_uncomplete(ctx: AppContext, reminder_id: str):
+    """Reopen a completed reminder."""
+    from icloud_cli.services.reminders import RemindersService
+
+    service = RemindersService(ctx.auth.api, ctx.config)
+    if not service.uncomplete_reminder(reminder_id):
+        raise click.ClickException("Failed to reopen reminder.")
+    success(f"Reminder '{reminder_id}' reopened.")
 
 
 @reminders.command("add")

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from pyicloud.services.calendar import EventObject
 
@@ -126,24 +126,23 @@ class TestCalendarService:
         assert event_obj.pguid == "cal-1"
         assert event_obj.title == "Lunch"
 
-    def test_add_event_warns_on_unsupported_notes(self, mock_api, mock_config):
+    def test_add_event_preserves_notes(self, mock_api, mock_config):
         mock_api.calendar.get_calendars.return_value = [
             {"guid": "cal-1", "title": "Personal"}
         ]
         service = CalendarService(mock_api, mock_config)
 
-        with patch("icloud_cli.output.warning") as mock_warning:
-            ok = service.add_event(
-                title="Lunch",
-                start="2025-06-15 12:00",
-                end="2025-06-15 13:00",
-                description="remember to bring slides",
-            )
+        ok = service.add_event(
+            title="Lunch",
+            start="2025-06-15 12:00",
+            end="2025-06-15 13:00",
+            description="remember to bring slides",
+        )
 
-        # The event is still created; the user is warned that notes are dropped.
         assert ok is True
         mock_api.calendar.add_event.assert_called_once()
-        mock_warning.assert_called_once()
+        event = mock_api.calendar.add_event.call_args.args[0]
+        assert event.request_data["Event"]["description"] == "remember to bring slides"
 
     def test_delete_event_success(self, mock_api, mock_config):
         mock_api.calendar.get_events.return_value = [
