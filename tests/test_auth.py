@@ -46,6 +46,10 @@ class TestAuthManager:
         assert status["apple_id"] == "test@icloud.com"
         assert status["password_stored"] == "Yes"
         assert status["session_cached"] == "Yes"
+        assert "imap_password_stored" not in status
+        mock_keyring.get_password.assert_called_once_with(
+            "icloud-cli-tools", "test@icloud.com"
+        )
 
     @patch("icloud_cli.auth.keyring")
     def test_logout_clears_session(self, mock_keyring, tmp_path):
@@ -67,6 +71,8 @@ class TestAuthManager:
 
         # Session files should be cleared
         assert list(session_dir.iterdir()) == []
+        mock_keyring.delete_password.assert_any_call("icloud-cli-tools", "test@icloud.com")
+        mock_keyring.delete_password.assert_any_call("icloud-cli-tools-imap", "test@icloud.com")
 
     @patch("icloud_cli.auth.keyring")
     def test_has_no_cached_session(self, mock_keyring, tmp_path):
@@ -83,18 +89,11 @@ class TestAuthManager:
         auth = AuthManager(config)
         assert not auth._has_cached_session()
 
-    @patch("icloud_cli.auth.keyring")
-    def test_imap_credentials_not_set(self, mock_keyring, tmp_path):
-        """Returns None when IMAP credentials are not configured."""
-        config = Config(
-            apple_id="test@icloud.com",
-            session_dir=str(tmp_path / "session"),
-            config_file=tmp_path / "config.toml",
-        )
-        mock_keyring.get_password.return_value = None
-
-        auth = AuthManager(config)
-        assert auth.get_imap_credentials() is None
+    def test_imap_credentials_removed(self, tmp_path):
+        """Unified auth exposes no service-specific credential APIs."""
+        auth = AuthManager(Config(session_dir=str(tmp_path / "session")))
+        assert not hasattr(auth, "get_imap_credentials")
+        assert not hasattr(auth, "setup_imap_password")
 
 
 class TestHandle2FA:

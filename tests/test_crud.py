@@ -40,9 +40,17 @@ def event():
 @pytest.fixture
 def calendar_backend(mock_api, event):
     session = MagicMock()
+    stored = {}
+
+    def accept_write(url, **kwargs):
+        stored.update(deepcopy(kwargs["json"]["Event"]))
+        stored["etag"] = "etag-8"
+        return SimpleNamespace(json=lambda: {"Event": [deepcopy(stored)]})
+
+    session.post.side_effect = accept_write
     session.get.side_effect = lambda url, **kw: SimpleNamespace(
         json=lambda: (
-            {"Event": [deepcopy(event)]}
+            {"Event": [deepcopy(stored or event)]}
             if "/eventdetail/" in url
             else {"Collection": [{"guid": "cal-1", "title": "Personal", "ctag": "ctag-9"}]}
         )
@@ -170,6 +178,7 @@ def test_duplicate_calendar_names_fail_closed(mock_api, mock_config):
 
 
 def test_calendar_error_response_is_failure(mock_api, mock_config, calendar_backend):
+    calendar_backend.post.side_effect = None
     calendar_backend.post.return_value.json.return_value = {"errorCode": "CONFLICT"}
     assert not CalendarService(mock_api, mock_config).update_event(
         "event-1", calendar_name="cal-1", title="New"
@@ -530,3 +539,26 @@ def test_calendar_cli_requires_explicit_experimental_opt_in(runner, offline_cli,
     assert result.exit_code == 2
     assert "--experimental" in result.output
     cls.assert_not_called()
+
+
+@pytest.mark.parametrize("response", [None, {}, {"Event": []}])
+def test_calendar_update_unapplied_response_is_not_success(
+    mock_api, mock_config, calendar_backend, response, capsys
+):
+    calendar_backend.post.side_effect = None
+    calendar_backend.post.return_value.json.return_value = response
+    assert not CalendarService(mock_api, mock_config).update_event(
+        "event-1", calendar_name="cal-1", title="New"
+    )
+    calendar_backend.post.assert_called_once()
+    assert "outcome is unknown" in capsys.readouterr().err
+
+
+def test_calendar_update_readback_error_never_retries(mock_api, mock_config, event):
+    mock_api.calendar.get_calendars.return_value = [{"guid": "cal-1", "title": "Personal"}]
+    mock_api.calendar.get_event_detail.side_effect = [deepcopy(event), RuntimeError("offline")]
+    mock_api.calendar.add_event.return_value = {}
+    assert not CalendarService(mock_api, mock_config).update_event(
+        "event-1", calendar_name="cal-1", title="New"
+    )
+    mock_api.calendar.add_event.assert_called_once()

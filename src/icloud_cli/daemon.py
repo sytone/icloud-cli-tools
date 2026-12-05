@@ -56,20 +56,9 @@ def sync_all(auth: AuthManager, config: Config) -> None:
     except Exception as e:
         warning(f"Reminders sync failed: {e}")
 
-    # Sync Notes
-    try:
-        credentials = auth.get_imap_credentials()
-        if credentials:
-            from icloud_cli.services.notes import NotesService
-
-            notes_service = NotesService(*credentials)
-            notes = notes_service.list_notes()
-            _save_cache(cache_dir / "notes.json", notes)
-            success(f"Notes: {len(notes)} notes synced.")
-        else:
-            info("Notes: Skipped (IMAP not configured).")
-    except Exception as e:
-        warning(f"Notes sync failed: {e}")
+    # Modern Notes has no verified backend using the shared Apple session.
+    # Never fall back to a second IMAP credential or contact that service.
+    info("Notes: Skipped (unsupported with unified login).")
 
     # Sync Find My
     try:

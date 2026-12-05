@@ -1,6 +1,6 @@
 # ☁️ icloud-cli-tools
 
-> Access your iCloud **Calendar**, **Reminders**, **Notes**, and **Find My** devices from the Linux terminal.
+> Access iCloud **Calendar**, **Reminders**, and **Find My** from Linux with one Apple login. **Notes is unsupported** with unified authentication.
 
 [![CI](https://github.com/alan13367/icloud-cli-tools/actions/workflows/ci.yml/badge.svg)](https://github.com/alan13367/icloud-cli-tools/actions)
 [![PyPI](https://img.shields.io/pypi/v/icloud-cli-tools.svg)](https://pypi.org/project/icloud-cli-tools/)
@@ -11,7 +11,7 @@
 
 - 📅 **Calendar** — List, read, create, edit, and delete events (simple-event edits)
 - ✅ **Reminders** — List, read, create, edit, complete/reopen, and delete reminders
-- 📝 **Notes** — Read, create, and search your iCloud Notes
+- 📝 **Notes** — Unsupported with unified Apple authentication; CLI IMAP access is disabled
 - 📍 **Find My** — Locate devices, play sounds, activate Lost Mode
 - 🔄 **Background Sync** — Daemon with systemd integration for periodic caching
 - 🔐 **Secure Auth** — 2FA support, OS keyring for credentials, session caching
@@ -20,15 +20,14 @@
 ## Installation
 
 ```bash
-# From PyPI (recommended)
-pip install icloud-cli-tools
+# This fork's changes are not published to PyPI. Install from source below.
 ```
 
 Or install from source:
 
 ```bash
 # Clone the repo
-git clone https://github.com/alan13367/icloud-cli-tools.git
+git clone --branch feature/calendar-reminders-crud https://github.com/sytone/icloud-cli-tools.git
 cd icloud-cli-tools
 
 # Set up a virtual environment (recommended, required on modern Debian/Ubuntu)
@@ -49,13 +48,9 @@ pip install -e .
 # 1. Login to your iCloud account
 icloud-cli login
 
-# 2. Set up Notes access (requires app-specific password)
-icloud-cli notes setup-imap
-
-# 3. Start using it!
+# 2. Use the shared Apple session
 icloud-cli calendar list
 icloud-cli reminders list
-icloud-cli notes list
 icloud-cli findmy list
 ```
 
@@ -64,10 +59,35 @@ icloud-cli findmy list
 ### Authentication
 
 ```bash
-icloud-cli login          # Interactive login with 2FA
+icloud-cli login          # Interactive login with 2FA and secure OS keyring
+icloud-cli login --no-store # SSH/headless: hidden password prompt, no keyring access
 icloud-cli logout         # Clear all stored credentials
 icloud-cli status         # Check auth status
 ```
+
+Calendar, Reminders, and Find My share the same Apple ID session directory;
+there are no separate service credentials. Normal login reads an existing password
+from the explicitly selected secure OS keyring, or prompts and offers to save it.
+
+For SSH hosts without an unlocked desktop keyring, use `login --no-store`. This
+prompts for your real Apple ID password with hidden input and performs normal 2FA,
+but does **not select, read, or write any keyring backend**. It does not delete a
+previously stored password. It still saves sensitive Apple session/cookie files:
+on POSIX the CLI uses owner-only `0700` directories and `0600` files, not encryption.
+Protect the account, disks, and backups holding those files.
+
+Service commands first authenticate using an existing cached session without
+reading keyring (including avoiding pyicloud's implicit password lookup). If it
+is expired or unusable, they may renew using the secure stored password. They
+never ask for a password or verification code themselves. Without usable stored
+credentials, or when Apple requires verification, explicitly rerun `login` or
+`login --no-store`. **No-store mode provides no unattended password renewal**;
+SSH/background operation lasts only as long as Apple accepts the cached session.
+For SSH use `status --session-only` to inspect local session presence without
+keyring or network access (this does not verify live validity). Use
+`logout --local-only` to remove cached sessions without keyring access; any
+previously saved keyring passwords and data caches remain unchanged. Default
+`status` and `logout` still access the secure keyring.
 
 ### Calendar
 
@@ -98,8 +118,11 @@ with the original GUID/etag and a refreshed calendar ctag. There is no public
 Calendar update method in the inspected pyicloud; this adapter is **offline
 payload-tested, not verified against Apple**. The CLI requires explicit
 `--experimental` opt-in for every Calendar update; test only on disposable events.
-Server-side edit acceptance and concurrency behavior remain private-protocol
-uncertainties: retaining an etag in the body does not prove atomic conflict rejection.
+After each update the adapter fetches the event once and checks its identity and
+requested fields before reporting success. An unconfirmed update is uncertain:
+inspect the event before retrying, as the write may already have happened. This
+read-back is not atomic concurrency protection. Server-side concurrency remains
+a private-protocol uncertainty: an etag in the body does not prove conflict rejection.
 
 For safety, editing read-only events, recurrence masters/exceptions, or events
 with alarms, invitees, or attachments is refused. Recurrence, attendees,
@@ -149,16 +172,13 @@ on private-API mutations, particularly after upgrading pyicloud.
 
 ### Notes
 
-```bash
-icloud-cli notes list
-icloud-cli notes show <note-id>
-icloud-cli notes add -t "My Note" -b "Note content here"
-icloud-cli notes search "keyword"
-```
-
-> **Note:** Notes access requires an app-specific password. Generate one at
-> [appleid.apple.com](https://appleid.apple.com/account/manage) →
-> *Sign In & Security* → *App-Specific Passwords*.
+**Notes is not implemented with unified Apple authentication.** The retained
+`notes list`, `show`, `add`, `search`, and legacy `setup-imap` commands all fail
+with an explicit unsupported error before authentication, password prompts, or
+network access. CLI IMAP access is disabled; do not generate a service-specific
+password for this CLI. Logout still removes legacy IMAP keyring credentials when
+the secure store is accessible. Existing Notes backend code is not a supported
+CLI authentication path and does not establish unified Notes support.
 
 ### Find My
 
@@ -244,21 +264,22 @@ tool is not affiliated with or endorsed by Apple Inc.
 ## Security and local state
 
 - **Web API login uses your real Apple ID password and Apple's 2FA**, not an
-  app-specific password. Notes IMAP uses a separate app-specific password.
-  Notes connections verify the server certificate chain and hostname using the
-  platform's default TLS trust store; there is no insecure TLS fallback.
-- At application startup, credential storage is explicitly restricted to the
+  app-specific password. Calendar, Reminders, and Find My use that same login.
+  Notes CLI access is unsupported and never requests another password.
+- When a credential operation needs keyring, storage is explicitly restricted to the
   built-in `keyring` Secret Service backend on Linux, macOS Keychain, or Windows
   Credential Manager. Backend discovery, `PYTHON_KEYRING_BACKEND`, keyring config
   overrides, third-party plugins (including `keyrings.alt`), and chained fallback
   stores are deliberately not used. Selection checks availability only; it does
-  not read passwords. Credential commands can subsequently access the selected
+  not read passwords. Selection is skipped for `login --no-store` and successful
+  cached-session restoration. Credential commands can subsequently access the selected
   system store and may trigger its unlock prompt.
-- **Headless operation fails closed** if the secure store is missing, unavailable,
-  or locked: it never silently switches to plaintext storage. On Linux, install
+- **Credential storage fails closed** if the secure store is missing, unavailable,
+  or locked: it never silently switches to plaintext storage. SSH users can
+  explicitly choose `login --no-store` and use the cached Apple session instead. On Linux, install
   SecretStorage and run/unlock a Secret Service such as GNOME Keyring in the
-  same user's D-Bus session. Services and cron jobs need access to that unlocked
-  user store too. On macOS unlock Keychain; on Windows ensure Credential Manager
+  same user's D-Bus session. Services and cron jobs that need password-based
+  renewal require access to that unlocked user store too. On macOS unlock Keychain; on Windows ensure Credential Manager
   is available. Commands that do not need credentials can still run without a
   working store. No plaintext workaround is supported.
 - On POSIX systems the CLI sets a process-wide `umask 077`, including for

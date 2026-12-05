@@ -256,6 +256,24 @@ class CalendarService:
             event.payload = raw
             response = self.api.calendar.add_event(event)
             _check_calendar_response(response)
+            # A successful HTTP response is not proof that Apple applied an edit.
+            # Verify by fetching detail once; never retry an uncertain mutation.
+            verified = self.api.calendar.get_event_detail(pguid, event_id, as_obj=False)
+            expected = {key: value for key, value in changes.items() if value is not None}
+            if start is not None:
+                expected["startDate"] = raw["startDate"]
+            if end is not None:
+                expected["endDate"] = raw["endDate"]
+            if (
+                verified.get("guid") != event_id
+                or verified.get("pGuid") != pguid
+                or not verified.get("etag")
+                or any(verified.get(key) != value for key, value in expected.items())
+            ):
+                raise RuntimeError(
+                    "Calendar edit outcome is unknown: read-back did not confirm changes. "
+                    "Inspect the event before retrying."
+                )
             return True
         except Exception as exc:
             from icloud_cli.output import error

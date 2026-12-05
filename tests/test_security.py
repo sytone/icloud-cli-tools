@@ -92,8 +92,8 @@ def test_runtime_locked_store_has_actionable_error(tmp_path):
     try:
         with patch("icloud_cli.credentials.select_secure_backend", return_value=backend):
             auth = AuthManager(Config(apple_id="fake@example.test"))
-        with pytest.raises(SecureKeyringError, match="unlock") as exc:
-            auth.get_imap_credentials()
+            with pytest.raises(SecureKeyringError, match="unlock") as exc:
+                auth._credential("get_password", "icloud-cli-tools", "fake@example.test")
         assert "sensitive backend details" not in str(exc.value)
         backend.get_password.assert_called_once()
     finally:

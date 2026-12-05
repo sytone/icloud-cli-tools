@@ -13,7 +13,7 @@ import click
 from icloud_cli import __version__
 from icloud_cli.auth import AuthManager
 from icloud_cli.config import Config
-from icloud_cli.output import error, info, render, render_detail, success
+from icloud_cli.output import error, render, render_detail, success
 
 # ─── Global context ──────────────────────────────────────────────────────────
 
@@ -58,8 +58,8 @@ pass_context = click.make_pass_decorator(AppContext, ensure=True)
 def cli(ctx: AppContext, format: str | None, config: str | None, verbose: bool):
     """☁️  icloud-cli — Access iCloud services from Linux.
 
-    Manage your Calendar, Reminders, Notes, and Find My devices
-    right from the terminal.
+    Manage Calendar, Reminders, and Find My with one Apple login.
+    Notes commands are retained but unsupported with unified authentication.
     """
     # Intentionally process-wide: dependency cookie/session writes inherit it.
     os.umask(0o077)
@@ -77,25 +77,31 @@ def cli(ctx: AppContext, format: str | None, config: str | None, verbose: bool):
 # ─── Auth commands ───────────────────────────────────────────────────────────
 
 @cli.command()
+@click.option("--no-store", is_flag=True,
+              help="Prompt securely without accessing keyring (for SSH/headless login).")
 @pass_context
-def login(ctx: AppContext):
-    """Log in to your iCloud account."""
-    if ctx.auth.login():
-        info("Use 'icloud-cli notes setup-imap' to enable Notes access.")
+def login(ctx: AppContext, no_store: bool):
+    """Log in once for Calendar, Reminders, and Find My."""
+    if not ctx.auth.login(no_store=no_store):
+        raise click.ClickException("Login failed.")
 
 
 @cli.command()
+@click.option("--local-only", is_flag=True,
+              help="Clear cached sessions without accessing keyring; saved passwords remain.")
 @pass_context
-def logout(ctx: AppContext):
+def logout(ctx: AppContext, local_only: bool):
     """Log out and clear stored credentials."""
-    ctx.auth.logout()
+    ctx.auth.logout(local_only=local_only)
 
 
 @cli.command()
+@click.option("--session-only", is_flag=True,
+              help="Show local session presence without keyring or network access.")
 @pass_context
-def status(ctx: AppContext):
-    """Show authentication status."""
-    data = ctx.auth.get_status()
+def status(ctx: AppContext, session_only: bool):
+    """Show authentication status (local presence, not live validity)."""
+    data = ctx.auth.get_status(session_only=session_only)
     render_detail(data, format=ctx.format, title="Auth Status")
 
 
@@ -426,15 +432,19 @@ def reminders_delete(ctx: AppContext, reminder_id: str):
 
 @cli.group()
 def notes():
-    """📝 Manage iCloud Notes."""
-    pass
+    """📝 Notes (unsupported with unified Apple authentication)."""
+    raise click.ClickException(
+        "Notes is unsupported with unified Apple authentication. "
+        "CLI IMAP access is disabled; no service-specific password is requested."
+    )
 
 
 @notes.command("setup-imap")
 @pass_context
 def notes_setup_imap(ctx: AppContext):
-    """Set up app-specific password for Notes access."""
-    ctx.auth.setup_imap_password()
+    """Legacy setup command (unsupported; no password is requested)."""
+    # The group rejects every Notes operation before auth or network access.
+    pass
 
 
 @notes.command("list")
@@ -442,17 +452,8 @@ def notes_setup_imap(ctx: AppContext):
 @pass_context
 def notes_list(ctx: AppContext, folder: str | None):
     """List notes."""
-    from icloud_cli.services.notes import NotesService
-
-    credentials = ctx.auth.get_imap_credentials()
-    if not credentials:
-        error("Notes not configured. Run 'icloud-cli notes setup-imap' first.")
-        return
-
-    service = NotesService(*credentials)
-    items = service.list_notes(folder=folder)
-    render(items, format=ctx.format, title="Notes",
-           columns=["id", "subject", "date", "folder"])
+    # The group rejects every Notes operation before auth or network access.
+    pass
 
 
 @notes.command("show")
@@ -460,19 +461,8 @@ def notes_list(ctx: AppContext, folder: str | None):
 @pass_context
 def notes_show(ctx: AppContext, note_id: str):
     """Show a note's content."""
-    from icloud_cli.services.notes import NotesService
-
-    credentials = ctx.auth.get_imap_credentials()
-    if not credentials:
-        error("Notes not configured. Run 'icloud-cli notes setup-imap' first.")
-        return
-
-    service = NotesService(*credentials)
-    note = service.get_note(note_id)
-    if note:
-        render_detail(note, format=ctx.format, title="Note")
-    else:
-        error(f"Note '{note_id}' not found.")
+    # The group rejects every Notes operation before auth or network access.
+    pass
 
 
 @notes.command("add")
@@ -482,18 +472,8 @@ def notes_show(ctx: AppContext, note_id: str):
 @pass_context
 def notes_add(ctx: AppContext, title: str, body: str, folder: str | None):
     """Create a new note."""
-    from icloud_cli.services.notes import NotesService
-
-    credentials = ctx.auth.get_imap_credentials()
-    if not credentials:
-        error("Notes not configured. Run 'icloud-cli notes setup-imap' first.")
-        return
-
-    service = NotesService(*credentials)
-    if service.add_note(title=title, body=body, folder=folder):
-        success(f"Note '{title}' created.")
-    else:
-        error("Failed to create note.")
+    # The group rejects every Notes operation before auth or network access.
+    pass
 
 
 @notes.command("search")
@@ -501,18 +481,8 @@ def notes_add(ctx: AppContext, title: str, body: str, folder: str | None):
 @pass_context
 def notes_search(ctx: AppContext, query: str):
     """Search notes by keyword."""
-    from icloud_cli.services.notes import NotesService
-
-    credentials = ctx.auth.get_imap_credentials()
-    if not credentials:
-        error("Notes not configured. Run 'icloud-cli notes setup-imap' first.")
-        return
-
-    service = NotesService(*credentials)
-    items = service.search_notes(query)
-    render(items, format=ctx.format, title=f"Search: '{query}'",
-           columns=["id", "subject", "date", "folder"])
-
+    # The group rejects every Notes operation before auth or network access.
+    pass
 
 # ─── Find My commands ────────────────────────────────────────────────────────
 

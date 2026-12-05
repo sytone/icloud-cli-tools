@@ -37,9 +37,6 @@ class Config:
     apple_id: str = ""
     session_dir: str = str(DEFAULT_SESSION_DIR)
 
-    # Notes (IMAP)
-    imap_password_in_keyring: bool = False
-
     # Sync
     sync_interval_minutes: int = 15
     cache_dir: str = str(DEFAULT_CACHE_DIR)
@@ -64,7 +61,6 @@ class Config:
             data = toml.load(path)
             general = data.get("general", {})
             auth = data.get("auth", {})
-            notes = data.get("notes", {})
             sync = data.get("sync", {})
             calendar = data.get("calendar", {})
             reminders = data.get("reminders", {})
@@ -73,9 +69,6 @@ class Config:
             config.verbose = general.get("verbose", config.verbose)
             config.apple_id = auth.get("apple_id", config.apple_id)
             config.session_dir = auth.get("session_dir", config.session_dir)
-            config.imap_password_in_keyring = notes.get(
-                "imap_password_in_keyring", config.imap_password_in_keyring
-            )
             config.sync_interval_minutes = sync.get(
                 "sync_interval_minutes", config.sync_interval_minutes
             )
@@ -99,9 +92,6 @@ class Config:
             "auth": {
                 "apple_id": self.apple_id,
                 "session_dir": self.session_dir,
-            },
-            "notes": {
-                "imap_password_in_keyring": self.imap_password_in_keyring,
             },
             "sync": {
                 "sync_interval_minutes": self.sync_interval_minutes,

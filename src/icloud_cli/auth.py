@@ -6,7 +6,6 @@ and credential storage via OS keyring.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import click
@@ -29,12 +28,18 @@ class AuthManager:
     """Manages iCloud authentication, sessions, and credentials."""
 
     def __init__(self, config: Config):
-        configure_secure_keyring(keyring)
         self.config = config
+        self._keyring_configured = False
         self._api: PyiCloudService | None = None
+
+    def _configure_keyring(self) -> None:
+        if not self._keyring_configured:
+            configure_secure_keyring(keyring)
+            self._keyring_configured = True
 
     def _credential(self, operation: str, *args):
         """Use only the selected store; never retry through another backend."""
+        self._configure_keyring()
         try:
             return getattr(keyring, operation)(*args)
         except keyring.errors.PasswordDeleteError:
@@ -49,9 +54,10 @@ class AuthManager:
             self._api = self._get_session()
         return self._api
 
-    def login(self) -> bool:
+    def login(self, *, no_store: bool = False) -> bool:
         """Interactive login flow with 2FA support.
 
+        With no_store, never select, read, or write a keyring backend.
         Returns True if login was successful.
         """
         # Get Apple ID — always allow changing
@@ -64,10 +70,12 @@ class AuthManager:
         self.config.save()
 
         # Get password from keyring or prompt
-        password = self._credential("get_password", KEYRING_SERVICE, apple_id)
+        password = None if no_store else self._credential(
+            "get_password", KEYRING_SERVICE, apple_id
+        )
         if not password:
             password = click.prompt("Password", hide_input=True)
-            if click.confirm("Save password to system keyring?", default=True):
+            if not no_store and click.confirm("Save password to system keyring?", default=True):
                 self._credential("set_password", KEYRING_SERVICE, apple_id, password)
                 success("Password saved to keyring.")
 
@@ -81,6 +89,7 @@ class AuthManager:
                 password=password,
                 cookie_directory=str(session_dir),
             )
+            private_dir(session_dir)
         except PyiCloudFailedLoginException as e:
             error(f"Login failed: {e}")
             return False
@@ -196,11 +205,11 @@ class AuthManager:
         success("2SA verification successful!")
         return True
 
-    def logout(self) -> None:
-        """Clear all stored credentials and sessions."""
+    def logout(self, *, local_only: bool = False) -> None:
+        """Clear local sessions; optionally skip inaccessible keyring entries."""
         # Remove keyring credentials
         apple_id = self.config.apple_id
-        if apple_id:
+        if apple_id and not local_only:
             try:
                 self._credential("delete_password", KEYRING_SERVICE, apple_id)
                 info("Removed password from keyring.")
@@ -222,103 +231,82 @@ class AuthManager:
             info("Cleared session cookies.")
 
         self._api = None
+        if local_only:
+            warning("Local sessions cleared; any stored keyring passwords remain unchanged.")
         success("Logged out successfully.")
 
-    def get_status(self) -> dict:
-        """Return current authentication status."""
+    def get_status(self, *, session_only: bool = False) -> dict:
+        """Report local state; session_only never selects or accesses keyring."""
+        if not session_only:
+            self._configure_keyring()
         apple_id = self.config.apple_id
-        has_password = bool(
+        has_password = False if session_only else bool(
             apple_id and self._credential("get_password", KEYRING_SERVICE, apple_id)
-        )
-        has_imap_password = bool(
-            apple_id and self._credential("get_password", KEYRING_IMAP_SERVICE, apple_id)
         )
         has_session = self._has_cached_session()
 
         return {
             "apple_id": apple_id or "(not set)",
-            "password_stored": "Yes" if has_password else "No",
-            "imap_password_stored": "Yes" if has_imap_password else "No",
+            "password_stored": "Not checked" if session_only else ("Yes" if has_password else "No"),
             "session_cached": "Yes" if has_session else "No",
             "session_dir": self.config.session_dir,
         }
 
-    def setup_imap_password(self) -> bool:
-        """Guide user through setting up an app-specific password for Notes (IMAP).
-
-        Returns True if password was stored successfully.
-        """
-        apple_id = self.config.apple_id
-        if not apple_id:
-            error("Please login first with 'icloud-cli login'.")
-            return False
-
-        info("Notes access requires an app-specific password.")
-        info("Generate one at: https://appleid.apple.com/account/manage")
-        info("  → Sign In & Security → App-Specific Passwords → Generate")
-        print()
-
-        password = click.prompt("Enter app-specific password", hide_input=True)
-        self._credential("set_password", KEYRING_IMAP_SERVICE, apple_id, password)
-        self.config.imap_password_in_keyring = True
-        self.config.save()
-
-        success("IMAP password saved to keyring.")
-        return True
-
-    def get_imap_credentials(self) -> tuple[str, str] | None:
-        """Get IMAP credentials (apple_id, app-specific password).
-
-        Returns None if not configured.
-        """
-        apple_id = self.config.apple_id
-        if not apple_id:
-            return None
-
-        password = self._credential("get_password", KEYRING_IMAP_SERVICE, apple_id)
-        if not password:
-            return None
-
-        return (apple_id, password)
-
     def _get_session(self) -> PyiCloudService:
-        """Get or restore a cached PyiCloudService session."""
+        """Restore shared Apple sessions before accessing the secure password store.
+
+        Never prompt during service commands. pyicloud's authenticate=False is
+        essential: omitting a password otherwise triggers its own keyring lookup.
+        """
+        refresh_help = (
+            "Run 'icloud-cli login' or 'icloud-cli login --no-store' "
+            "to refresh your shared Apple session."
+        )
         apple_id = self.config.apple_id
         if not apple_id:
-            error("Not logged in. Run 'icloud-cli login' first.")
-            sys.exit(1)
+            raise click.ClickException(f"Not logged in. {refresh_help}")
 
-        password = self._credential("get_password", KEYRING_SERVICE, apple_id)
-        if not password:
-            # No saved password — prompt interactively
-            warning("No stored password found.")
-            password = click.prompt("Password", hide_input=True)
-            if click.confirm("Save password to system keyring?", default=True):
-                self._credential("set_password", KEYRING_SERVICE, apple_id, password)
-                success("Password saved to keyring.")
+        session_dir = Path(self.config.session_dir)
+        if self._has_cached_session():
+            try:
+                api = PyiCloudService(
+                    apple_id=apple_id,
+                    cookie_directory=str(session_dir),
+                    authenticate=False,
+                )
+                api.authenticate()
+            except Exception:
+                # Expired/unusable cache: only our explicitly selected secure
+                # store may supply credentials, never pyicloud's implicit lookup.
+                pass
+            else:
+                private_dir(session_dir)
+                if api.requires_2fa or api.requires_2sa:
+                    raise click.ClickException(f"Session requires verification. {refresh_help}")
+                return api
 
         try:
-            session_dir = Path(self.config.session_dir)
-            private_dir(session_dir)
+            password = self._credential("get_password", KEYRING_SERVICE, apple_id)
+        except SecureKeyringError as exc:
+            raise click.ClickException(f"{exc.message} {refresh_help}") from exc
+        if not password:
+            raise click.ClickException(f"No usable session or stored password. {refresh_help}")
 
+        private_dir(session_dir)
+        try:
             api = PyiCloudService(
                 apple_id=apple_id,
                 password=password,
                 cookie_directory=str(session_dir),
             )
-
-            if api.requires_2fa or api.requires_2sa:
-                warning("Session expired. Please re-authenticate.")
-                error("Run 'icloud-cli login' to refresh your session.")
-                sys.exit(1)
-
-            return api
-        except PyiCloudFailedLoginException:
-            error("Authentication failed. Run 'icloud-cli login' to re-authenticate.")
-            sys.exit(1)
-        except Exception as e:
-            error(f"Failed to connect to iCloud: {e}")
-            sys.exit(1)
+        except Exception as exc:
+            raise click.ClickException(
+                f"Unable to authenticate with iCloud. {refresh_help}"
+            ) from exc
+        private_dir(session_dir)
+        if api.requires_2fa or api.requires_2sa:
+            raise click.ClickException(f"Session requires verification. {refresh_help}")
+        return api
 
     def _has_cached_session(self) -> bool:
         """Check if a cached session exists."""
