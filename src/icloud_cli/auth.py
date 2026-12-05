@@ -90,11 +90,27 @@ class AuthManager:
                 cookie_directory=str(session_dir),
             )
             private_dir(session_dir)
-        except PyiCloudFailedLoginException as e:
-            error(f"Login failed: {e}")
+        except PyiCloudFailedLoginException as exc:
+            self._api = None
+            if "-900007" in str(exc):
+                error(
+                    "Apple refused the initial sign-in challenge (code -900007), "
+                    "before password verification or 2FA. The code's exact meaning "
+                    "is undocumented; it does not establish a wrong password. "
+                    "Avoid repeated retries. Check sign-in at https://www.icloud.com/ "
+                    "and complete any account prompts, then retry once later. "
+                    "No automatic retry was performed."
+                )
+            else:
+                error(
+                    "Apple sign-in failed. Check browser sign-in and any account prompts. "
+                    "No automatic retry was performed."
+                )
             return False
-        except Exception as e:
-            error(f"Connection error: {e}")
+        except Exception:
+            self._api = None
+            # Exception text can include upstream response bodies or session data.
+            error("Unable to connect or complete Apple sign-in. No automatic retry performed.")
             return False
 
         # Handle 2FA

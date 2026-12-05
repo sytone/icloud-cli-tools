@@ -33,7 +33,7 @@ classifiers = [
     "Topic :: Utilities",
 ]
 dependencies = [
-    "pyicloud>=2026.10.1",
+    "pyicloud==2026.11.2",
     "click>=8.1",
     "rich>=13.0",
     "keyring>=25.0",

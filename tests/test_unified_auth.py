@@ -282,3 +282,23 @@ def test_ssh_status_and_logout_never_access_keyring(mock_config, command):
     else:
         assert not list(Path(mock_config.session_dir).iterdir())
         assert "passwords remain unchanged" in result.output
+
+
+@pytest.mark.parametrize("failure", [
+    PyiCloudFailedLoginException("SRP init refused -900007 sensitive-response-token"),
+    PyiCloudFailedLoginException("sensitive-response-token"),
+    RuntimeError("sensitive-response-token"),
+])
+def test_login_refusal_redacted_and_not_retried(auth, failure, capsys):
+    with patch("icloud_cli.auth.click.prompt", side_effect=[
+        "fake@example.test", "fake-password"
+    ]), patch("icloud_cli.auth.PyiCloudService", side_effect=failure) as factory:
+        assert not auth.login(no_store=True)
+    factory.assert_called_once()
+    output = " ".join(capsys.readouterr().err.split())
+    assert "sensitive-response-token" not in output
+    assert "automatic retry" in output
+    assert auth._api is None
+    if "-900007" in str(failure):
+        assert "before password verification" in output
+        assert "undocumented" in output
