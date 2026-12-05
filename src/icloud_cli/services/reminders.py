@@ -10,6 +10,7 @@ State is persisted under config.cache_dir/reminders/.
 from __future__ import annotations
 
 import json
+import math
 import time
 import uuid
 from contextlib import suppress
@@ -17,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import click
 from dateutil import parser as dateutil_parser
 from pyicloud import PyiCloudService
 
@@ -90,16 +92,21 @@ class RemindersService:
 
                         list_title = list_map.get(reminder.list_id, reminder.list_id)
                         data_map[reminder_id] = self._reminder_to_entry(reminder, list_title)
-                except Exception:
+                except Exception as exc:
+                    transient = _temporary_read_error(exc)
+                    if transient is not None:
+                        raise transient from exc
                     # An expired or account-mismatched cursor requires a fresh
                     # snapshot. next_cursor was captured before this read, so
                     # later changes will still be replayed on the next call.
                     data_map = self._full_reminder_snapshot(rlists, list_map)
-        except Exception as e:
-            from icloud_cli.output import error
-
-            error(f"Failed to fetch reminders: {e}")
-            return []
+        except Exception as exc:
+            if isinstance(exc, click.ClickException):
+                raise
+            raise _temporary_read_error(exc) or click.ClickException(
+                "Unable to fetch reminders; this is not an empty result. "
+                "Cached data is unchanged. No automatic retry was performed."
+            ) from exc
 
         cached_data = list(data_map.values())
         # The old state remains intact on failure because replacement is
@@ -176,11 +183,10 @@ class RemindersService:
         """List reminder lists."""
         try:
             lists = list(self._reminders_service.lists())
-        except Exception as e:
-            from icloud_cli.output import error
-
-            error(f"Failed to fetch reminder lists: {e}")
-            return []
+        except Exception as exc:
+            raise _temporary_read_error(exc) or click.ClickException(
+                "Unable to fetch reminder lists; this is not an empty result."
+            ) from exc
 
         return [
             {
@@ -646,3 +652,36 @@ def _reminders_color_payload(color: str) -> str:
         "gray": {"red": 0.557, "green": 0.557, "blue": 0.576, "alpha": 1.0},
     }
     return json.dumps(palette.get(color.lower(), palette["blue"]), separators=(",", ":"))
+
+
+def _temporary_read_error(exc: Exception) -> click.ClickException | None:
+    """Normalize Apple's indexing/throttle response without logging raw bodies."""
+    from pyicloud.common.cloudkit.client import CloudKitRateLimited
+
+    payload = getattr(exc, "payload", None)
+    response = getattr(exc, "response", None)
+    if not isinstance(payload, dict) and response is not None:
+        try:
+            payload = response.json()
+        except (ValueError, TypeError):
+            payload = None
+    code = payload.get("serverErrorCode") if isinstance(payload, dict) else None
+    if not isinstance(exc, CloudKitRateLimited) and code not in {
+        "TRY_AGAIN_LATER", "THROTTLED", "ZONE_BUSY"
+    }:
+        return None
+    retry = getattr(exc, "retry_after", None)
+    if retry is None and isinstance(payload, dict):
+        retry = payload.get("retryAfter")
+    delay = "Retry later"
+    try:
+        seconds = float(retry)
+        if math.isfinite(seconds) and seconds >= 0:
+            delay = f"Wait at least {math.ceil(seconds)} seconds before retrying"
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return click.ClickException(
+        "Apple Reminders is temporarily unavailable (indexing or throttling). "
+        f"{delay}. Cached data is unchanged; no automatic retry was performed. "
+        "This does not indicate an empty reminder list or failed authentication."
+    )
